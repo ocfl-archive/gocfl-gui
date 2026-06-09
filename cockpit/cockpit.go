@@ -1,6 +1,8 @@
 package cockpit
 
 import (
+	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"io/fs"
@@ -12,6 +14,8 @@ import (
 	"fyne.io/fyne/v2/widget"
 	"github.com/fyne-io/terminal"
 	"github.com/ocfl-archive/gocfl-gui/pkg/openfile"
+	"github.com/ocfl-archive/gocfl-gui/validate"
+	"github.com/ocfl-archive/gocfl/v3/pkg/ocfllogger"
 )
 
 // Cockpit represents the main GUI structure for gocfl-gui
@@ -24,6 +28,8 @@ type Cockpit struct {
 	logReady   chan struct{}
 	logOnce    bool
 	AllFS      map[string]fs.FS
+	Logger     ocfllogger.OCFLLogger
+	Vfs        fs.FS
 }
 
 type cockpitWriter struct {
@@ -37,10 +43,25 @@ type nopWriteCloser struct {
 func (nopWriteCloser) Close() error { return nil }
 
 func (w *cockpitWriter) Write(p []byte) (n int, err error) {
+	// Wir speichern die ursprüngliche Länge für den Rückgabewert
+	origLen := len(p)
+
+	// Ersetze \n durch \r\n, aber vermeide doppelte \r\n
+	// Zuerst normalisieren wir auf \n
+	data := bytes.ReplaceAll(p, []byte("\r\n"), []byte("\n"))
+	// Dann machen wir daraus \r\n
+	data = bytes.ReplaceAll(data, []byte("\n"), []byte("\r\n"))
+
 	if w.c.IsConsoleReady() {
-		w.c.pipeWriter.Write(p)
+		_, err = w.c.pipeWriter.Write(data)
 	}
-	return os.Stdout.Write(p)
+	// Auch für Stdout nutzen wir die modifizierten Daten
+	_, _ = os.Stdout.Write(data)
+
+	// io.Writer contract: n muss <= len(p) sein.
+	// Da wir die Daten erweitert haben, geben wir einfach die ursprüngliche Länge zurück,
+	// um die Caller (wie bytes.Buffer) nicht zu verwirren.
+	return origLen, err
 }
 
 // NewCockpit initializes and returns a new Cockpit instance
@@ -92,11 +113,27 @@ func NewCockpit(app fyne.App) *Cockpit {
 	})
 	metadataBtn.Disable()
 
-	newObjectBtn := widget.NewButtonWithIcon("New Object", theme.ContentAddIcon(), func() { c.Log("Action: New Object") })
-	newObjectBtn.Disable()
+	newObjectBtn := widget.NewButtonWithIcon("New Object", theme.ContentAddIcon(), func() {
+		openfile.ShowSaveFileDialog("Create New Object", false, c.AllFS, func(fsys fs.FS, path string, fsKey string) {
+			if fsys == nil {
+				c.Log("Error: No filesystem selected")
+				return
+			}
+			c.Log(fmt.Sprintf("New object path: vfs:/%s/%s", fsKey, path))
+		}, c.Window)
+	})
+	newObjectBtn.Enable()
 
-	updateObjectBtn := widget.NewButtonWithIcon("Update Object", theme.DocumentSaveIcon(), func() { c.Log("Action: Update Object") })
-	updateObjectBtn.Disable()
+	updateObjectBtn := widget.NewButtonWithIcon("Update Object", theme.DocumentSaveIcon(), func() {
+		openfile.ShowSaveFileDialog("Update Object (Select Folder)", true, c.AllFS, func(fsys fs.FS, path string, fsKey string) {
+			if fsys == nil {
+				c.Log("Error: No filesystem selected")
+				return
+			}
+			c.Log(fmt.Sprintf("Target folder: vfs:/%s/%s", fsKey, path))
+		}, c.Window)
+	})
+	updateObjectBtn.Enable()
 
 	validateObjectBtn := widget.NewButtonWithIcon("Validate Object", theme.ConfirmIcon(), func() {
 		openfile.ShowOpenFileDialog(c.AllFS, func(fsys fs.FS, path string, fsKey string) {
@@ -104,7 +141,19 @@ func NewCockpit(app fyne.App) *Cockpit {
 				c.Log("Error: No filesystem selected")
 				return
 			}
-			c.Log(fmt.Sprintf("Selected file: vfs:/%s/%s", fsKey, path))
+			if c.Logger == nil {
+				c.Log("Error: Logger not initialized")
+				return
+			}
+			fullpath := fmt.Sprintf("vfs:/%s/%s", fsKey, path)
+			go func() {
+				err := validate.OCFL(context.Background(), c.Vfs, fullpath, c.Logger)
+				if err != nil {
+					c.Log(fmt.Sprintf("\033[31m[ERROR]\033[0m Validation failed: %v", err))
+				} else {
+					c.Log("\033[32m[INFO]\033[0m Validation completed successfully")
+				}
+			}()
 		}, c.Window)
 	})
 
@@ -143,7 +192,7 @@ func NewCockpit(app fyne.App) *Cockpit {
 
 // Log adds a message to the log widget
 func (c *Cockpit) Log(msg string) {
-	_, _ = c.logWriter.Write([]byte(msg + "\r\n"))
+	_, _ = c.logWriter.Write([]byte(msg + "\n"))
 }
 
 // IsConsoleReady checks if the terminal widget is ready to receive logs

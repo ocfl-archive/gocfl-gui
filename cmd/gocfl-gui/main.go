@@ -37,7 +37,6 @@ func main() {
 
 	// Initialize the cockpit
 	cp := cockpit.NewCockpit(myApp)
-
 	// Example: write to the log via io.Writer
 	logWriter := cp.GetLogWriter()
 
@@ -48,6 +47,7 @@ func main() {
 	}))
 	l2 := _logger.With().Timestamp().Logger()
 	logger := ocfl.NewOCFLLogger(context.TODO(), &l2, nil, version.Version1_1, nil)
+	cp.Logger = logger
 
 	if conf.VFS == nil {
 		conf.VFS = vfsrw.Config{}
@@ -68,7 +68,7 @@ func main() {
 		}
 	}
 	cp.AllFS = allFS
-
+	cp.Vfs = vfs
 	// Show window and run the app
 	_, _ = fmt.Fprintln(logWriter, "Welcome to gocfl-gui Cockpit!\n")
 	cp.Show()
