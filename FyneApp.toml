@@ -1,0 +1,6 @@
+[Details]
+ID = "com.github.ocfl-archive.gocfl-gui"
+Name = "gocfl-gui"
+
+[Migrations]
+fyneDo = true
