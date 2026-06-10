@@ -41,7 +41,7 @@ type OpenFileDialog struct {
 	title       string
 
 	window     fyne.Window
-	dialog     dialog.Dialog
+	pickerWin  fyne.Window
 	onSelected func(fsys fs.FS, path string, fsKey string)
 	onClosed   func()
 
@@ -49,6 +49,8 @@ type OpenFileDialog struct {
 	pathEntry *widget.Entry
 	nameEntry *widget.Entry
 	fileTree  *widget.Tree
+	fileList  *widget.List
+	fileData  []fs.DirEntry
 
 	childCache  map[widget.TreeNodeID][]widget.TreeNodeID
 	branchCache map[widget.TreeNodeID]bool
@@ -163,6 +165,74 @@ func (d *OpenFileDialog) setupUI() {
 		d.nameEntry.Hide()
 	}
 
+	d.fileList = widget.NewList(
+		func() int {
+			d.mu.RLock()
+			defer d.mu.RUnlock()
+			return len(d.fileData)
+		},
+		func() fyne.CanvasObject {
+			icon := widget.NewIcon(theme.FileIcon())
+			label := widget.NewLabel("template")
+			label.Truncation = fyne.TextTruncateEllipsis
+			label.Wrapping = fyne.TextWrapOff
+			label.TextStyle = fyne.TextStyle{TabWidth: 4} // Just to ensure some style
+			c := container.NewBorder(nil, nil, icon, nil, label)
+			return c
+		},
+		func(id widget.ListItemID, obj fyne.CanvasObject) {
+			d.mu.RLock()
+			if id >= len(d.fileData) {
+				d.mu.RUnlock()
+				return
+			}
+			entry := d.fileData[id]
+			d.mu.RUnlock()
+
+			box := obj.(*fyne.Container)
+			label := box.Objects[0].(*widget.Label)
+			icon := box.Objects[1].(*widget.Icon)
+
+			if entry.IsDir() {
+				icon.SetResource(theme.FolderIcon())
+			} else {
+				icon.SetResource(theme.FileIcon())
+			}
+			label.SetText(entry.Name())
+		},
+	)
+	d.fileList.OnSelected = func(id widget.ListItemID) {
+		d.mu.RLock()
+		if id >= len(d.fileData) {
+			d.mu.RUnlock()
+			return
+		}
+		entry := d.fileData[id]
+		fsKey := d.selectedFS
+		p := d.currentPath
+		d.mu.RUnlock()
+
+		_, path := d.splitID(p)
+		childPath := entry.Name()
+		if path != "." && path != "" {
+			childPath = strings.TrimSuffix(path, "/") + "/" + childPath
+		}
+		childID := fsKey + ":" + childPath
+
+		if entry.IsDir() {
+			d.ensurePath(childID)
+			d.fileTree.Select(childID)
+		} else {
+			d.mu.Lock()
+			d.currentPath = childID
+			d.mu.Unlock()
+			d.pathEntry.SetText("vfs:/" + fsKey + "/" + strings.TrimPrefix(childPath, "./"))
+			if d.mode == SaveFile || d.mode == SaveFolder {
+				d.nameEntry.SetText(entry.Name())
+			}
+		}
+	}
+
 	d.fileTree = widget.NewTree(
 		func(id widget.TreeNodeID) []widget.TreeNodeID {
 			d.mu.RLock()
@@ -214,6 +284,7 @@ func (d *OpenFileDialog) setupUI() {
 
 			uids = make([]widget.TreeNodeID, 0, len(entries))
 			d.mu.Lock()
+			d.fileData = entries // Aktualisiere die Dateiliste für den aktuell selektierten Ordner
 			for _, e := range entries {
 				childPath := e.Name()
 				if p != "." && p != "" {
@@ -234,6 +305,16 @@ func (d *OpenFileDialog) setupUI() {
 
 			d.childCache[id] = uids
 			d.mu.Unlock()
+
+			// Nur wenn dieser Ordner auch der aktuell selektierte ist, Liste refreshen
+			d.mu.RLock()
+			cp := d.currentPath
+			d.mu.RUnlock()
+			if cp == id {
+				d.fileList.Refresh()
+				d.fileList.UnselectAll()
+			}
+
 			return uids
 		},
 		func(id widget.TreeNodeID) bool {
@@ -276,7 +357,8 @@ func (d *OpenFileDialog) setupUI() {
 			label := widget.NewLabel("template")
 			label.Truncation = fyne.TextTruncateEllipsis
 			label.Wrapping = fyne.TextWrapOff
-			return container.NewBorder(nil, nil, icon, nil, label)
+			c := container.NewBorder(nil, nil, icon, nil, label)
+			return c
 		},
 		func(id widget.TreeNodeID, branch bool, obj fyne.CanvasObject) {
 			box := obj.(*fyne.Container)
@@ -325,6 +407,10 @@ func (d *OpenFileDialog) setupUI() {
 
 		if id == "" || id == "root" {
 			d.pathEntry.SetText("vfs:/")
+			d.mu.Lock()
+			d.fileData = nil
+			d.mu.Unlock()
+			d.fileList.Refresh()
 			return
 		}
 
@@ -336,6 +422,39 @@ func (d *OpenFileDialog) setupUI() {
 		d.currentFS = d.allFS[fsKey]
 		d.selectedFS = fsKey
 		d.mu.Unlock()
+
+		// Wenn es ein Ordner ist, laden wir seinen Inhalt für die Dateiliste rechts
+		isDir := false
+		d.mu.RLock()
+		if ib, ok := d.branchCache[id]; ok {
+			isDir = ib
+		}
+		d.mu.RUnlock()
+
+		if isDir || id == fsKey {
+			entries, err := fs.ReadDir(d.currentFS, p)
+			if err == nil {
+				// Sort: Directories first, then case-insensitive alphabetically
+				sort.Slice(entries, func(i, j int) bool {
+					if entries[i].IsDir() && !entries[j].IsDir() {
+						return true
+					}
+					if !entries[i].IsDir() && entries[j].IsDir() {
+						return false
+					}
+					return strings.ToLower(entries[i].Name()) < strings.ToLower(entries[j].Name())
+				})
+				d.mu.Lock()
+				d.fileData = entries
+				d.mu.Unlock()
+				d.fileList.Refresh()
+				d.fileList.UnselectAll()
+			}
+		} else {
+			// Es ist eine Datei, wir könnten den Inhalt des übergeordneten Ordners anzeigen,
+			// aber normalerweise zeigt man in dieser Ansicht rechts die Dateien DES selektierten Ordners.
+			// Wenn eine Datei selektiert ist, bleibt die Liste des Ordners stehen.
+		}
 
 		// In Save-Modi den Dateinamen ins nameEntry übernehmen, wenn eine Datei ausgewählt wurde
 		if (d.mode == SaveFile || d.mode == SaveFolder) && id != "" {
@@ -359,6 +478,9 @@ func (d *OpenFileDialog) setupUI() {
 	}
 
 	d.fileTree.OnBranchOpened = func(id widget.TreeNodeID) {
+		// Automatisch selektieren, wenn ein Ordner aufgeklappt wird
+		d.fileTree.Select(id)
+
 		// Exklusiv-Fokus implementieren.
 		// Wenn ein Ordner geöffnet wird, schließen wir alle anderen Ordner auf derselben Ebene.
 		if id == "" || id == "root" {
@@ -443,25 +565,30 @@ func (d *OpenFileDialog) setupUI() {
 			}
 
 			d.onSelected(fsys, resPath, fsKey)
-			if d.dialog != nil {
-				d.dialog.Hide()
+			if d.pickerWin != nil {
+				d.pickerWin.Close()
 			}
 		}
 	})
 
 	d.fileTree.OpenBranch("")
+	d.fileTree.OpenBranch("root")
+
+	split := container.NewHSplit(d.fileTree, d.fileList)
+	split.Offset = 0.3
 
 	top := container.NewBorder(nil, nil, nil, confirmBtn, d.pathEntry)
 	var mainContent fyne.CanvasObject
 	if d.mode == SaveFile || d.mode == SaveFolder {
 		nameBox := container.NewBorder(nil, nil, widget.NewLabel("Name: "), nil, d.nameEntry)
-		mainContent = container.NewBorder(top, nameBox, nil, nil, container.NewPadded(d.fileTree))
+		mainContent = container.NewBorder(top, nameBox, nil, nil, split)
 	} else {
-		mainContent = container.NewBorder(top, nil, nil, nil, container.NewPadded(d.fileTree))
+		mainContent = container.NewBorder(top, nil, nil, nil, split)
 	}
 
-	d.dialog = dialog.NewCustom(d.title, "Cancel", mainContent, d.window)
-	d.dialog.Resize(fyne.NewSize(600, 400))
+	d.pickerWin = fyne.CurrentApp().NewWindow(d.title)
+	d.pickerWin.SetContent(mainContent)
+	d.pickerWin.Resize(fyne.NewSize(800, 600))
 }
 
 func (d *OpenFileDialog) showNativeDialog() {
@@ -473,7 +600,9 @@ func (d *OpenFileDialog) showNativeDialog() {
 			}
 			defer writer.Close()
 			d.onSelected(d.currentFS, writer.URI().Path(), d.selectedFS)
-			d.dialog.Hide()
+			if d.pickerWin != nil {
+				d.pickerWin.Close()
+			}
 		}, d.window)
 		return
 	}
@@ -495,7 +624,9 @@ func (d *OpenFileDialog) showNativeDialog() {
 					}
 					defer reader.Close()
 					d.onSelected(d.currentFS, reader.URI().Path(), d.selectedFS)
-					d.dialog.Hide()
+					if d.pickerWin != nil {
+						d.pickerWin.Close()
+					}
 				}, d.window)
 			}),
 			widget.NewButtonWithIcon("Select Folder", theme.FolderOpenIcon(), func() {
@@ -504,7 +635,9 @@ func (d *OpenFileDialog) showNativeDialog() {
 						return
 					}
 					d.onSelected(d.currentFS, l.Path(), d.selectedFS)
-					d.dialog.Hide()
+					if d.pickerWin != nil {
+						d.pickerWin.Close()
+					}
 				}, d.window)
 			}),
 			layout.NewSpacer(),
@@ -525,7 +658,7 @@ func (d *OpenFileDialog) refresh() {
 }
 
 func (d *OpenFileDialog) Show() {
-	d.dialog.Show()
+	d.pickerWin.Show()
 }
 
 // ShowOpenFileDialog is a helper function to create and show the dialog
