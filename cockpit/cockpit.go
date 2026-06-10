@@ -137,8 +137,8 @@ func NewCockpit(app fyne.App) *Cockpit {
 	// Combine buttons and entries so entries take the remaining space
 	inputLayout := container.NewBorder(nil, nil, buttonCol, nil, entryCol)
 
-	// Combine everything with the exit button on the right
-	topLayout := container.NewBorder(nil, nil, nil, exitBtn, inputLayout)
+	// topLayout only contains the input fields now
+	topLayout := container.NewBorder(nil, nil, nil, nil, inputLayout)
 
 	// Create action buttons
 	createBtn := widget.NewButtonWithIcon("Create", theme.DocumentCreateIcon(), func() {
@@ -274,8 +274,8 @@ func NewCockpit(app fyne.App) *Cockpit {
 		return container.NewStack(btn, mb)
 	}
 
-	// Layout for buttons - Grid with 7 columns for multi-line appearance
-	buttonBox := container.NewGridWithColumns(7,
+	// Layout for buttons - Grid with 8 columns for multi-line appearance
+	buttonBox := container.NewGridWithColumns(8,
 		wrapBtn(createBtn),
 		wrapBtn(extractBtn),
 		wrapBtn(metadataBtn),
@@ -283,6 +283,7 @@ func NewCockpit(app fyne.App) *Cockpit {
 		wrapBtn(updateObjectBtn),
 		wrapBtn(validateObjectBtn),
 		wrapBtn(settingsBtn),
+		wrapBtn(exitBtn),
 	)
 
 	// Combine new input layout with the existing button grid
@@ -296,7 +297,7 @@ func NewCockpit(app fyne.App) *Cockpit {
 	// but the terminal is at the bottom and buttons are on top.
 	content := container.NewVSplit(
 		fullHeader,
-		c.LogWidget,
+		container.NewScroll(c.LogWidget),
 	)
 	content.Offset = 0.2 // Initial split ratio: buttons take less space
 

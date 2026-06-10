@@ -224,7 +224,6 @@ func (d *OpenFileDialog) setupUI() {
 			label := widget.NewLabel("template")
 			label.Truncation = fyne.TextTruncateEllipsis
 			label.Wrapping = fyne.TextWrapOff
-			label.TextStyle = fyne.TextStyle{TabWidth: 4} // Just to ensure some style
 			c := container.NewBorder(nil, nil, icon, nil, label)
 			return c
 		},
