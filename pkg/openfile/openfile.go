@@ -10,6 +10,7 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
@@ -39,6 +40,7 @@ type OpenFileDialog struct {
 	selectedFS  string
 	mode        FileMode
 	title       string
+	initialID   widget.TreeNodeID
 
 	window     fyne.Window
 	pickerWin  fyne.Window
@@ -51,18 +53,26 @@ type OpenFileDialog struct {
 	fileTree  *widget.Tree
 	fileList  *widget.List
 	fileData  []fs.DirEntry
+	progress  *widget.ProgressBarInfinite
+	overlay   *fyne.Container
 
 	childCache  map[widget.TreeNodeID][]widget.TreeNodeID
 	branchCache map[widget.TreeNodeID]bool
+	dirCache    map[widget.TreeNodeID][]fs.DirEntry
 
 	mu sync.RWMutex
 }
 
-func NewOpenFileDialog(allFS map[string]fs.FS, onSelected func(fsys fs.FS, path string, fsKey string), window fyne.Window) *OpenFileDialog {
-	return NewFileDialog("Open File", OpenFile, allFS, onSelected, window)
+var (
+	lastSelectedID widget.TreeNodeID
+	lastSelectedMu sync.Mutex
+)
+
+func NewOpenFileDialog(allFS map[string]fs.FS, onSelected func(fsys fs.FS, path string, fsKey string), window fyne.Window, initialID string) *OpenFileDialog {
+	return NewFileDialog("Open File", OpenFile, allFS, onSelected, window, initialID)
 }
 
-func NewFileDialog(title string, mode FileMode, allFS map[string]fs.FS, onSelected func(fsys fs.FS, path string, fsKey string), window fyne.Window) *OpenFileDialog {
+func NewFileDialog(title string, mode FileMode, allFS map[string]fs.FS, onSelected func(fsys fs.FS, path string, fsKey string), window fyne.Window, initialID string) *OpenFileDialog {
 	keys := make([]string, 0, len(allFS))
 	for k := range allFS {
 		keys = append(keys, k)
@@ -77,11 +87,14 @@ func NewFileDialog(title string, mode FileMode, allFS map[string]fs.FS, onSelect
 		currentPath: "",
 		mode:        mode,
 		title:       title,
+		initialID:   widget.TreeNodeID(initialID),
 		childCache:  make(map[widget.TreeNodeID][]widget.TreeNodeID),
 		branchCache: make(map[widget.TreeNodeID]bool),
+		dirCache:    make(map[widget.TreeNodeID][]fs.DirEntry),
 	}
 
 	d.setupUI()
+
 	return d
 }
 
@@ -94,6 +107,38 @@ func (d *OpenFileDialog) splitID(id widget.TreeNodeID) (fsKey, path string) {
 		return parts[0], "."
 	}
 	return parts[0], parts[1]
+}
+
+type waitOverlay struct {
+	widget.BaseWidget
+	onTapped func()
+}
+
+func (w *waitOverlay) CreateRenderer() fyne.WidgetRenderer {
+	return widget.NewSimpleRenderer(container.NewMax())
+}
+
+func (w *waitOverlay) Cursor() desktop.Cursor {
+	return desktop.PointerCursor
+}
+
+func (w *waitOverlay) Tapped(_ *fyne.PointEvent) {
+	if w.onTapped != nil {
+		w.onTapped()
+	}
+}
+
+func (d *OpenFileDialog) setWaitCursor(wait bool) {
+	if d.progress == nil || d.overlay == nil {
+		return
+	}
+	if wait {
+		d.overlay.Show()
+		d.progress.Start()
+	} else {
+		d.progress.Stop()
+		d.overlay.Hide()
+	}
 }
 
 func (d *OpenFileDialog) getParentID(id widget.TreeNodeID) widget.TreeNodeID {
@@ -220,6 +265,8 @@ func (d *OpenFileDialog) setupUI() {
 		childID := fsKey + ":" + childPath
 
 		if entry.IsDir() {
+			d.setWaitCursor(true)
+			defer d.setWaitCursor(false)
 			d.ensurePath(childID)
 			d.fileTree.Select(childID)
 		} else {
@@ -266,9 +313,19 @@ func (d *OpenFileDialog) setupUI() {
 				return nil
 			}
 
-			entries, err := fs.ReadDir(fsys, p)
-			if err != nil {
-				return nil
+			d.mu.RLock()
+			entries, cached := d.dirCache[id]
+			d.mu.RUnlock()
+
+			if !cached {
+				var err error
+				entries, err = fs.ReadDir(fsys, p)
+				if err != nil {
+					return nil
+				}
+				d.mu.Lock()
+				d.dirCache[id] = entries
+				d.mu.Unlock()
 			}
 
 			// Sort: Directories first, then case-insensitive alphabetically
@@ -432,8 +489,28 @@ func (d *OpenFileDialog) setupUI() {
 		d.mu.RUnlock()
 
 		if isDir || id == fsKey {
-			entries, err := fs.ReadDir(d.currentFS, p)
-			if err == nil {
+			// Immer den zuletzt aktiven Ordner merken (keine Dateien)
+			lastSelectedMu.Lock()
+			lastSelectedID = id
+			lastSelectedMu.Unlock()
+
+			d.mu.RLock()
+			entries, cached := d.dirCache[id]
+			d.mu.RUnlock()
+
+			if !cached {
+				d.setWaitCursor(true)
+				var err error
+				entries, err = fs.ReadDir(d.currentFS, p)
+				d.setWaitCursor(false)
+				if err == nil {
+					d.mu.Lock()
+					d.dirCache[id] = entries
+					d.mu.Unlock()
+				}
+			}
+
+			if entries != nil {
 				// Sort: Directories first, then case-insensitive alphabetically
 				sort.Slice(entries, func(i, j int) bool {
 					if entries[i].IsDir() && !entries[j].IsDir() {
@@ -574,6 +651,18 @@ func (d *OpenFileDialog) setupUI() {
 	d.fileTree.OpenBranch("")
 	d.fileTree.OpenBranch("root")
 
+	lID := d.initialID
+	if lID == "" {
+		lastSelectedMu.Lock()
+		lID = lastSelectedID
+		lastSelectedMu.Unlock()
+	}
+
+	if lID != "" {
+		d.ensurePath(lID)
+		d.fileTree.Select(lID)
+	}
+
 	split := container.NewHSplit(d.fileTree, d.fileList)
 	split.Offset = 0.3
 
@@ -587,7 +676,17 @@ func (d *OpenFileDialog) setupUI() {
 	}
 
 	d.pickerWin = fyne.CurrentApp().NewWindow(d.title)
-	d.pickerWin.SetContent(mainContent)
+
+	d.progress = widget.NewProgressBarInfinite()
+
+	// Overlay Container für den Fortschrittsbalken und Cursor-Änderung
+	wo := &waitOverlay{}
+	d.overlay = container.NewStack(wo, container.NewVBox(d.progress))
+	d.overlay.Hide()
+
+	contentWithProgress := container.NewStack(mainContent, d.overlay)
+
+	d.pickerWin.SetContent(contentWithProgress)
 	d.pickerWin.Resize(fyne.NewSize(800, 600))
 }
 
@@ -662,23 +761,23 @@ func (d *OpenFileDialog) Show() {
 }
 
 // ShowOpenFileDialog is a helper function to create and show the dialog
-func ShowOpenFileDialog(allFS map[string]fs.FS, onSelected func(fsys fs.FS, path string, fsKey string), window fyne.Window) {
-	d := NewFileDialog("Open File", OpenFile, allFS, onSelected, window)
+func ShowOpenFileDialog(allFS map[string]fs.FS, initialID string, onSelected func(fsys fs.FS, path string, fsKey string), window fyne.Window) {
+	d := NewFileDialog("Open File", OpenFile, allFS, onSelected, window, initialID)
 	d.Show()
 }
 
 // ShowSaveFileDialog is a helper function to create and show the save dialog
-func ShowSaveFileDialog(title string, isFolder bool, allFS map[string]fs.FS, onSelected func(fsys fs.FS, path string, fsKey string), window fyne.Window) {
+func ShowSaveFileDialog(title string, isFolder bool, allFS map[string]fs.FS, onSelected func(fsys fs.FS, path string, fsKey string), window fyne.Window, initialID string) {
 	mode := SaveFile
 	if isFolder {
 		mode = SaveFolder
 	}
-	d := NewFileDialog(title, mode, allFS, onSelected, window)
+	d := NewFileDialog(title, mode, allFS, onSelected, window, initialID)
 	d.Show()
 }
 
 // ShowFileDialog is a helper function to create and show a custom file dialog
-func ShowFileDialog(title string, mode FileMode, allFS map[string]fs.FS, onSelected func(fsys fs.FS, path string, fsKey string), window fyne.Window) {
-	d := NewFileDialog(title, mode, allFS, onSelected, window)
+func ShowFileDialog(title string, mode FileMode, allFS map[string]fs.FS, onSelected func(fsys fs.FS, path string, fsKey string), window fyne.Window, initialID string) {
+	d := NewFileDialog(title, mode, allFS, onSelected, window, initialID)
 	d.Show()
 }

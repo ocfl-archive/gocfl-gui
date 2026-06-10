@@ -7,9 +7,11 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"strings"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 	"github.com/fyne-io/terminal"
@@ -20,16 +22,18 @@ import (
 
 // Cockpit represents the main GUI structure for gocfl-gui
 type Cockpit struct {
-	Window     fyne.Window
-	LogWidget  *terminal.Terminal
-	pipeWriter io.WriteCloser
-	logWriter  io.Writer
-	logActive  bool
-	logReady   chan struct{}
-	logOnce    bool
-	AllFS      map[string]fs.FS
-	Logger     ocfllogger.OCFLLogger
-	Vfs        fs.FS
+	Window           fyne.Window
+	LogWidget        *terminal.Terminal
+	pipeWriter       io.WriteCloser
+	logWriter        io.Writer
+	logActive        bool
+	logReady         chan struct{}
+	logOnce          bool
+	AllFS            map[string]fs.FS
+	Logger           ocfllogger.OCFLLogger
+	Vfs              fs.FS
+	storageRootEntry *widget.Entry
+	objectEntry      *widget.Entry
 }
 
 type cockpitWriter struct {
@@ -97,6 +101,45 @@ func NewCockpit(app fyne.App) *Cockpit {
 	// Initialisierung signalisieren
 	close(c.logReady)
 
+	// Create input fields for storage root and object
+	c.storageRootEntry = widget.NewEntry()
+	c.storageRootEntry.SetPlaceHolder("Storage Root Path")
+	c.objectEntry = widget.NewEntry()
+	c.objectEntry.SetPlaceHolder("Object Path")
+
+	storageRootBtn := widget.NewButton("Storage Root", func() {
+		openfile.ShowOpenFileDialog(c.AllFS, "", func(fsys fs.FS, path string, fsKey string) {
+			if fsys == nil {
+				return
+			}
+			c.storageRootEntry.SetText(fmt.Sprintf("vfs:/%s/%s", fsKey, path))
+		}, c.Window)
+	})
+
+	objectBtn := widget.NewButton("Object", func() {
+		openfile.ShowOpenFileDialog(c.AllFS, "", func(fsys fs.FS, path string, fsKey string) {
+			if fsys == nil {
+				return
+			}
+			c.objectEntry.SetText(fmt.Sprintf("vfs:/%s/%s", fsKey, path))
+		}, c.Window)
+	})
+
+	exitBtn := widget.NewButtonWithIcon("Exit", theme.LogoutIcon(), func() {
+		app.Quit()
+	})
+
+	// Create the two-line layout for storage root and object
+	// Left side: Buttons (aligned to same width), Middle: Entry fields, Right: Exit button (spans 2 rows)
+	buttonCol := container.NewGridWithColumns(1, storageRootBtn, objectBtn)
+	entryCol := container.NewGridWithColumns(1, c.storageRootEntry, c.objectEntry)
+
+	// Combine buttons and entries so entries take the remaining space
+	inputLayout := container.NewBorder(nil, nil, buttonCol, nil, entryCol)
+
+	// Combine everything with the exit button on the right
+	topLayout := container.NewBorder(nil, nil, nil, exitBtn, inputLayout)
+
 	// Create action buttons
 	createBtn := widget.NewButtonWithIcon("Create", theme.DocumentCreateIcon(), func() {
 		c.Log("\033[32m[INFO]\033[0m Action: Create")
@@ -120,7 +163,7 @@ func NewCockpit(app fyne.App) *Cockpit {
 				return
 			}
 			c.Log(fmt.Sprintf("New object path: vfs:/%s/%s", fsKey, path))
-		}, c.Window)
+		}, c.Window, "")
 	})
 	newObjectBtn.Enable()
 
@@ -131,58 +174,131 @@ func NewCockpit(app fyne.App) *Cockpit {
 				return
 			}
 			c.Log(fmt.Sprintf("Target folder: vfs:/%s/%s", fsKey, path))
-		}, c.Window)
+		}, c.Window, "")
 	})
 	updateObjectBtn.Enable()
 
 	validateObjectBtn := widget.NewButtonWithIcon("Validate Object", theme.ConfirmIcon(), func() {
-		openfile.ShowOpenFileDialog(c.AllFS, func(fsys fs.FS, path string, fsKey string) {
-			if fsys == nil {
-				c.Log("Error: No filesystem selected")
-				return
+		srPath := c.GetStorageRootPath()
+		objPath := c.GetObjectPath()
+
+		if srPath == "" && objPath == "" {
+			dialog.ShowInformation("Validation Info", "To validate an OCFL object, enter the storage root path and an object signature, or select a path directly to the object.", c.Window)
+			return
+		}
+		var signature string
+		var path string
+		if srPath != "" && !strings.HasPrefix(srPath, "vfs:/") {
+			dialog.ShowError(fmt.Errorf("storage root path must start with 'vfs:/': %s", srPath), c.Window)
+			return
+		}
+		if objPath != "" {
+			if !strings.HasPrefix(objPath, "vfs:/") {
+				path = srPath
+				signature = objPath
+			} else {
+				path = ""
+				signature = objPath
 			}
-			if c.Logger == nil {
-				c.Log("Error: Logger not initialized")
-				return
+		} else {
+			path = srPath
+			signature = ""
+		}
+
+		go func() {
+			validationWarnings, validationErrors, err := validate.OCFL(context.Background(), c.Vfs, path, signature, c.Logger)
+			if err != nil {
+				c.Log(fmt.Sprintf("\033[31m[ERROR]\033[0m Validation failed: %v", err))
+			} else {
+				c.Log("\033[32m[INFO]\033[0m Validation completed successfully")
+
+				errorList := widget.NewList(
+					func() int { return len(validationErrors) },
+					func() fyne.CanvasObject {
+						return container.NewVBox(
+							widget.NewLabel(""),
+							widget.NewLabel(""),
+						)
+					},
+					func(i widget.ListItemID, o fyne.CanvasObject) {
+						vBox := o.(*fyne.Container)
+						codeLabel := vBox.Objects[0].(*widget.Label)
+						refLabel := vBox.Objects[1].(*widget.Label)
+
+						codeLabel.SetText(fmt.Sprintf("[%s] %s", validationErrors[i].Code, validationErrors[i].Description))
+						refLabel.SetText(validationErrors[i].Context)
+						refLabel.TextStyle = fyne.TextStyle{Italic: true}
+					},
+				)
+				warningList := widget.NewList(
+					func() int { return len(validationWarnings) },
+					func() fyne.CanvasObject {
+						return container.NewVBox(
+							widget.NewLabel(""),
+							widget.NewLabel(""),
+						)
+					},
+					func(i widget.ListItemID, o fyne.CanvasObject) {
+						vBox := o.(*fyne.Container)
+						codeLabel := vBox.Objects[0].(*widget.Label)
+						refLabel := vBox.Objects[1].(*widget.Label)
+
+						codeLabel.SetText(fmt.Sprintf("[%s] %s", validationWarnings[i].Code, validationWarnings[i].Description))
+						refLabel.SetText(validationWarnings[i].Context)
+						refLabel.TextStyle = fyne.TextStyle{Italic: true}
+					},
+				)
+
+				tabs := container.NewAppTabs(
+					container.NewTabItem(fmt.Sprintf("Errors (%d)", len(validationErrors)), errorList),
+					container.NewTabItem(fmt.Sprintf("Warnings (%d)", len(validationWarnings)), warningList),
+				)
+
+				d := dialog.NewCustom("Validation Results", "OK", container.NewStack(tabs), c.Window)
+				d.Resize(fyne.NewSize(600, 400))
+				d.Show()
 			}
-			fullpath := fmt.Sprintf("vfs:/%s/%s", fsKey, path)
-			go func() {
-				err := validate.OCFL(context.Background(), c.Vfs, fullpath, c.Logger)
-				if err != nil {
-					c.Log(fmt.Sprintf("\033[31m[ERROR]\033[0m Validation failed: %v", err))
-				} else {
-					c.Log("\033[32m[INFO]\033[0m Validation completed successfully")
-				}
-			}()
-		}, c.Window)
+		}()
 	})
 
 	settingsBtn := widget.NewButtonWithIcon("Settings", theme.SettingsIcon(), func() { c.Log("Action: Settings") })
 	settingsBtn.Disable()
 
-	quitBtn := widget.NewButtonWithIcon("Quit", theme.LogoutIcon(), func() {
-		app.Quit()
-	})
+	wrapBtn := func(b *widget.Button) fyne.CanvasObject {
+		mb := newMultiLineButton(b.Text, b.Icon, b.OnTapped)
+		// Wir nutzen einen Standard-Button als Hintergrund, um das Look & Feel zu erhalten
+		btn := widget.NewButton("", b.OnTapped)
+		if b.Disabled() {
+			btn.Disable()
+		}
+		return container.NewStack(btn, mb)
+	}
 
-	// Layout for buttons
-	buttonBox := container.NewVBox(
-		createBtn,
-		extractBtn,
-		metadataBtn,
-		newObjectBtn,
-		updateObjectBtn,
-		validateObjectBtn,
-		settingsBtn,
-		widget.NewSeparator(),
-		quitBtn,
+	// Layout for buttons - Grid with 7 columns for multi-line appearance
+	buttonBox := container.NewGridWithColumns(7,
+		wrapBtn(createBtn),
+		wrapBtn(extractBtn),
+		wrapBtn(metadataBtn),
+		wrapBtn(newObjectBtn),
+		wrapBtn(updateObjectBtn),
+		wrapBtn(validateObjectBtn),
+		wrapBtn(settingsBtn),
 	)
 
-	// Main layout: Buttons on the left, Log on the right
-	content := container.NewHSplit(
+	// Combine new input layout with the existing button grid
+	fullHeader := container.NewVBox(
+		topLayout,
 		buttonBox,
+	)
+
+	// Main layout: Buttons on top, Terminal at the bottom
+	// We use VSplit so the user can still resize the terminal area,
+	// but the terminal is at the bottom and buttons are on top.
+	content := container.NewVSplit(
+		fullHeader,
 		c.LogWidget,
 	)
-	content.Offset = 0.3 // Set initial split ratio
+	content.Offset = 0.2 // Initial split ratio: buttons take less space
 
 	w.SetContent(content)
 	w.Resize(fyne.NewSize(800, 600))
@@ -220,4 +336,20 @@ func (c *Cockpit) GetLogWriter() io.Writer {
 func (c *Cockpit) Show() {
 	c.logActive = true // Force active when shown
 	c.Window.Show()
+}
+
+// GetStorageRootPath returns the text from the storage root entry field
+func (c *Cockpit) GetStorageRootPath() string {
+	if c.storageRootEntry == nil {
+		return ""
+	}
+	return c.storageRootEntry.Text
+}
+
+// GetObjectPath returns the text from the object entry field
+func (c *Cockpit) GetObjectPath() string {
+	if c.objectEntry == nil {
+		return ""
+	}
+	return c.objectEntry.Text
 }
