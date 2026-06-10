@@ -16,7 +16,7 @@ import (
 
 // OCFL validates an OCFL structure (storage root or object) at the given path within fsys.
 // It writes log messages and results to the provided logger.
-func OCFL(ctx context.Context, fsys fs.FS, path string, signature string, logger ocfllogger.OCFLLogger) ([]*validation.Error, []*validation.Error, error) {
+func OCFL(ctx context.Context, fsys fs.FS, path string, signature string, logger ocfllogger.OCFLLogger) (string, []*validation.Error, []*validation.Error, error) {
 	logger.Info().Msgf("validating '%s'", path)
 
 	var srFS fs.FS
@@ -29,7 +29,7 @@ func OCFL(ctx context.Context, fsys fs.FS, path string, signature string, logger
 	if isZip {
 		zipFS, err := zipfs.NewFSFile(fsys, path, logger.Logger())
 		if err != nil {
-			return nil, nil, fmt.Errorf("cannot open zip filesystem for '%s': %v", path, err)
+			return "", nil, nil, fmt.Errorf("cannot open zip filesystem for '%s': %v", path, err)
 		}
 		defer zipFS.Close()
 		srFS = zipFS
@@ -37,12 +37,12 @@ func OCFL(ctx context.Context, fsys fs.FS, path string, signature string, logger
 		if strings.HasPrefix(path, "vfs:/") {
 			srFS, err = writefs.Sub(fsys, path)
 			if err != nil {
-				return nil, nil, fmt.Errorf("cannot get filesystem for '%s': %v", path, err)
+				return "", nil, nil, fmt.Errorf("cannot get filesystem for '%s': %v", path, err)
 			}
 		} else if strings.HasPrefix(signature, "vfs:/") {
 			objFS, err = writefs.Sub(fsys, signature)
 			if err != nil {
-				return nil, nil, fmt.Errorf("cannot get filesystem for '%s': %v", signature, err)
+				return "", nil, nil, fmt.Errorf("cannot get filesystem for '%s': %v", signature, err)
 			}
 		}
 	}
@@ -51,20 +51,20 @@ func OCFL(ctx context.Context, fsys fs.FS, path string, signature string, logger
 		// Try loading as storage root first
 		sr, err := ocfl.LoadStorageRoot(ctx, srFS, nil, nil, logger)
 		if err != nil {
-			return nil, nil, errors.Wrap(err, "cannot load ocfl storage root")
+			return "", nil, nil, errors.Wrap(err, "cannot load ocfl storage root")
 		} else {
 			defer sr.Close()
 			logger.Info().Msg("detected OCFL storage root, starting check...")
 			if err := sr.Check(); err != nil {
-				return nil, nil, fmt.Errorf("ocfl storage root not valid: %v", err)
+				return "", nil, nil, fmt.Errorf("ocfl storage root not valid: %v", err)
 			}
 			logger.Info().Msg("ocfl storage root is valid")
 			if !isZip {
-				return nil, nil, nil
+				return "", nil, nil, nil
 			}
 			fis, err := fs.ReadDir(srFS, ".")
 			if err != nil {
-				return nil, nil, errors.Wrapf(err, "cannot read directory '%s'", path)
+				return "", nil, nil, errors.Wrapf(err, "cannot read directory '%s'", path)
 			}
 			for _, fi := range fis {
 				if !fi.IsDir() {
@@ -75,18 +75,18 @@ func OCFL(ctx context.Context, fsys fs.FS, path string, signature string, logger
 				}
 				objFS, err = fs.Sub(srFS, fi.Name())
 				if err != nil {
-					return nil, nil, errors.Wrapf(err, "cannot get sub filesystem for [%v]%s", srFS, fi.Name())
+					return "", nil, nil, errors.Wrapf(err, "cannot get sub filesystem for [%v]%s", srFS, fi.Name())
 				}
 				break
 			}
 			if objFS == nil && signature != "" {
 				objPath, err := sr.IdToFolder(signature)
 				if err != nil {
-					return nil, nil, errors.Wrapf(err, "cannot get object path for signature '%s'", signature)
+					return "", nil, nil, errors.Wrapf(err, "cannot get object path for signature '%s'", signature)
 				}
 				objFS, err = fs.Sub(srFS, objPath)
 				if err != nil {
-					return nil, nil, errors.Wrapf(err, "cannot get sub filesystem for [%v]%s", srFS, objPath)
+					return "", nil, nil, errors.Wrapf(err, "cannot get sub filesystem for [%v]%s", srFS, objPath)
 				}
 			}
 		}
@@ -102,13 +102,13 @@ func OCFL(ctx context.Context, fsys fs.FS, path string, signature string, logger
 			}
 		}
 
-		return validationWarnings, validationErrors, nil
+		return "Storage Root", validationWarnings, validationErrors, nil
 	}
 
 	logger.Info().Msgf("loading object from '%v'", objFS)
 	obj, err := ocfl.LoadObject(ctx, objFS, nil, logger)
 	if err != nil {
-		return nil, nil, fmt.Errorf("cannot load ocfl structure (neither storage root nor object): %v", err)
+		return "", nil, nil, fmt.Errorf("cannot load ocfl structure (neither storage root nor object): %v", err)
 	}
 	defer obj.Close()
 
@@ -116,9 +116,8 @@ func OCFL(ctx context.Context, fsys fs.FS, path string, signature string, logger
 	checker := obj.GetValidator()
 	defer checker.Close()
 	if err := checker.Validate(); err != nil {
-		return nil, nil, fmt.Errorf("ocfl object not valid: %v", err)
+		return "", nil, nil, fmt.Errorf("ocfl object not valid: %v", err)
 	}
-	logger.Info().Msg("ocfl object is valid")
 
 	var validationErrors []*validation.Error
 	var validationWarnings []*validation.Error
@@ -129,6 +128,11 @@ func OCFL(ctx context.Context, fsys fs.FS, path string, signature string, logger
 			validationErrors = append(validationErrors, validationError)
 		}
 	}
+	if len(validationErrors) > 0 {
+		logger.Error().Msg("ocfl object is not valid")
+	} else {
+		logger.Info().Msg("ocfl object is valid")
+	}
 
-	return validationWarnings, validationErrors, nil
+	return obj.GetID(), validationWarnings, validationErrors, nil
 }

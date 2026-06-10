@@ -165,7 +165,7 @@ func NewCockpit(app fyne.App) *Cockpit {
 			c.Log(fmt.Sprintf("New object path: vfs:/%s/%s", fsKey, path))
 		}, c.Window, "")
 	})
-	newObjectBtn.Enable()
+	newObjectBtn.Disable()
 
 	updateObjectBtn := widget.NewButtonWithIcon("Update Object", theme.DocumentSaveIcon(), func() {
 		openfile.ShowSaveFileDialog("Update Object (Select Folder)", true, c.AllFS, func(fsys fs.FS, path string, fsKey string) {
@@ -176,7 +176,7 @@ func NewCockpit(app fyne.App) *Cockpit {
 			c.Log(fmt.Sprintf("Target folder: vfs:/%s/%s", fsKey, path))
 		}, c.Window, "")
 	})
-	updateObjectBtn.Enable()
+	updateObjectBtn.Disable()
 
 	validateObjectBtn := widget.NewButtonWithIcon("Validate Object", theme.ConfirmIcon(), func() {
 		srPath := c.GetStorageRootPath()
@@ -206,7 +206,7 @@ func NewCockpit(app fyne.App) *Cockpit {
 		}
 
 		go func() {
-			validationWarnings, validationErrors, err := validate.OCFL(context.Background(), c.Vfs, path, signature, c.Logger)
+			objSignature, validationWarnings, validationErrors, err := validate.OCFL(context.Background(), c.Vfs, path, signature, c.Logger)
 			if err != nil {
 				c.Log(fmt.Sprintf("\033[31m[ERROR]\033[0m Validation failed: %v", err))
 			} else {
@@ -254,7 +254,7 @@ func NewCockpit(app fyne.App) *Cockpit {
 					container.NewTabItem(fmt.Sprintf("Warnings (%d)", len(validationWarnings)), warningList),
 				)
 
-				d := dialog.NewCustom("Validation Results", "OK", container.NewStack(tabs), c.Window)
+				d := dialog.NewCustom(objSignature, "Close", container.NewStack(tabs), c.Window)
 				d.Resize(fyne.NewSize(600, 400))
 				d.Show()
 			}

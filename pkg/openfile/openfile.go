@@ -160,6 +160,9 @@ func (d *OpenFileDialog) ensurePath(id widget.TreeNodeID) {
 	if id == "" || id == "root" {
 		return
 	}
+	if d.fileTree.IsBranchOpen(id) {
+		return
+	}
 	parent := d.getParentID(id)
 	if parent != "" {
 		d.ensurePath(parent)
@@ -266,9 +269,9 @@ func (d *OpenFileDialog) setupUI() {
 
 		if entry.IsDir() {
 			d.setWaitCursor(true)
-			defer d.setWaitCursor(false)
 			d.ensurePath(childID)
 			d.fileTree.Select(childID)
+			d.setWaitCursor(false)
 		} else {
 			d.mu.Lock()
 			d.currentPath = childID
