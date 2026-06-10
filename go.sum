@@ -160,8 +160,8 @@ github.com/nicksnyder/go-i18n/v2 v2.6.1 h1:JDEJraFsQE17Dut9HFDHzCoAWGEQJom5s0TRd
 github.com/nicksnyder/go-i18n/v2 v2.6.1/go.mod h1:Vee0/9RD3Quc/NmwEjzzD7VTZ+Ir7QbXocrkhOzmUKA=
 github.com/ocfl-archive/error v1.0.5 h1:nPidx9HBSiViSDZHfVY8nIabBeOSO5vLFOcUMgt7yLo=
 github.com/ocfl-archive/error v1.0.5/go.mod h1:vOwIAdG34QlD9ExXUXu8QSywUKIIMN31ykQ2U0LvOMs=
-github.com/ocfl-archive/filesystem v1.0.11 h1:c3gY13WT6esqm7Aga1rAGB/wja6nQ4JMJ0Qym6bdS6k=
-github.com/ocfl-archive/filesystem v1.0.11/go.mod h1:5FW1ztj2K8WEGfY8hlyycoY5hU4CBt9m1B/NtfSPZXo=
+github.com/ocfl-archive/filesystem v1.0.12 h1:rdG4WHdzyKElypnBNe/nTk2sMgl4aYGfuo4GmrpJQSc=
+github.com/ocfl-archive/filesystem v1.0.12/go.mod h1:1pbN0J1HfA4dgPJpWqB/sNxYCzLsr9DjXDukAx0nYXE=
 github.com/ocfl-archive/gocfl-cli v0.0.0-20260529062341-258a1f5699bf h1:p++u8Ekli1tl5LkcOiP6uXxE1CywlV0fJgQzOlyQfqo=
 github.com/ocfl-archive/gocfl-cli v0.0.0-20260529062341-258a1f5699bf/go.mod h1:WOUd6KYLXOB6Wq9QTFceuFXdGUMlx2/8YXYrc2Uym4M=
 github.com/ocfl-archive/gocfl-extensions v0.0.0-20260528132837-973f8d8950e2 h1:n5ucEbtEyP9JBvo5VaEL/1vZ0zQoB1I0BWdCVSTn/MU=

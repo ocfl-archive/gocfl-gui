@@ -6,7 +6,7 @@ require (
 	emperror.dev/errors v0.8.1
 	fyne.io/fyne/v2 v2.7.5-0.20260529084154-f5f48d2ab76e
 	github.com/fyne-io/terminal v0.0.0-20260529110433-47cc6acb72ae
-	github.com/ocfl-archive/filesystem v1.0.11
+	github.com/ocfl-archive/filesystem v1.0.12
 	github.com/ocfl-archive/gocfl-cli v0.0.0-20260529062341-258a1f5699bf
 	github.com/ocfl-archive/gocfl-extensions v0.0.0-20260528132837-973f8d8950e2
 	github.com/ocfl-archive/gocfl/v3 v3.0.9
